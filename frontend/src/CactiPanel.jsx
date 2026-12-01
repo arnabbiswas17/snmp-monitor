@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fmtDateTime, pad } from "./common.jsx";
+import { fmtDateTime, pad, toInput } from "./common.jsx";
 
 const BUCKET_MS = 300000;            // 5 minutes
 const MIN_SPAN = 900;                // max zoom-in: 15 minutes (seconds)
@@ -21,11 +21,6 @@ const PRESETS = [
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
-function toInput(ms) {
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
 function Message({ err, loading }) {
   if (err === "rrdtool_missing") {
     return (
@@ -40,7 +35,7 @@ function Message({ err, loading }) {
   return <div className="cacti-msg">{loading ? "Loading graph..." : ""}</div>;
 }
 
-export default function CactiPanel({ iface, tick }) {
+export default function CactiPanel({ iface, title, side, tick }) {
   const [span, setSpan] = useState(86400);   // visible time span (seconds)
   const [endMs, setEndMs] = useState(null);  // null = follow the latest data
   const [data, setData] = useState(null);
@@ -91,7 +86,9 @@ export default function CactiPanel({ iface, tick }) {
     const load = async () => {
       try {
         const r = await fetch(
-          `/api/graph?iface=${encodeURIComponent(iface)}&start=${startSec}&end=${endSec}&width=${plotW}&height=${GRAPH_H}`);
+          `/api/graph?iface=${encodeURIComponent(iface)}&start=${startSec}&end=${endSec}&width=${plotW}&height=${GRAPH_H}`
+          + (title && title !== iface ? `&title=${encodeURIComponent(title)}` : "")
+          + (side ? `&side=${side}` : ""));
         const d = await r.json();
         if (!alive) return;
         if (!r.ok) { setErr(d.error || "Unknown error"); return; }
@@ -105,7 +102,7 @@ export default function CactiPanel({ iface, tick }) {
     const t2 = setTimeout(load, 4000);    // after new 5-minute data enters the RRD
     const id = setInterval(load, 20000);
     return () => { alive = false; clearTimeout(t1); clearTimeout(t2); clearInterval(id); };
-  }, [iface, startSec, endSec, plotW]);
+  }, [iface, title, side, startSec, endSec, plotW]);
 
   // ---- view changes ----
   const applyView = useCallback((newSpanSec, newEndMs) => {
@@ -204,14 +201,14 @@ export default function CactiPanel({ iface, tick }) {
     <section className="panel">
       <div className="panel-head">
         <div>
-          <h2>Traffic graph (RRD • Cacti style)</h2>
+          <h2>Traffic graph</h2>
           <p className="muted">
-            Stored 5-minute data (RRD) • next data enters from the right in {Math.floor(nextSave / 60)}:{pad(Math.floor(nextSave % 60))}
+            Stored 5-minute data · next step enters from the right in {Math.floor(nextSave / 60)}:{pad(Math.floor(nextSave % 60))}
           </p>
         </div>
         <label className="preset">
           <span>Time range</span>
-          <select value={presetValue}
+          <select className="field" value={presetValue}
             onChange={(e) => {
               if (e.target.value === "custom") return;
               setSpan(Number(e.target.value)); setEndMs(null); draftDirty.current = false;
@@ -235,15 +232,15 @@ export default function CactiPanel({ iface, tick }) {
           onClick={() => { setEndMs(null); draftDirty.current = false; }}>
           {following ? "● Following latest" : "Back to latest"}
         </button>
-        <span className="muted">Drag on the graph to select a range = zoom • Scroll = zoom in/out</span>
+        <span className="muted">Drag on the graph to zoom in · scroll to zoom in or out</span>
       </div>
 
       <div className="range-row">
         <label>From
-          <input type="datetime-local" value={draft.from} onChange={(e) => setDraftField("from", e.target.value)} />
+          <input className="field" type="datetime-local" value={draft.from} onChange={(e) => setDraftField("from", e.target.value)} />
         </label>
         <label>To
-          <input type="datetime-local" value={draft.to} onChange={(e) => setDraftField("to", e.target.value)} />
+          <input className="field" type="datetime-local" value={draft.to} onChange={(e) => setDraftField("to", e.target.value)} />
         </label>
         <button className="chip on" onClick={applyDraft}>Show</button>
         {draftErr && <span className="bad">{draftErr}</span>}

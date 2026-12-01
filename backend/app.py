@@ -734,6 +734,146 @@ def get_summary(
             "total_bytes": {k: {"in": v[0], "out": v[1]} for k, v in totals.items()}}
 
 
+# ---------------------------------------------------------------- providers (names for the interfaces)
+PROVIDERS_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "providers.json")
+
+
+def _load_providers():
+    """providers.json (groups -> providers -> links); without it, the Getting interfaces under their descriptions."""
+    try:
+        with open(PROVIDERS_PATH) as f:
+            cfg = json.load(f)
+        cfg.setdefault("elsewhere", [])
+        return cfg, None
+    except FileNotFoundError:
+        provs = [{"name": (ifaces[n].desc if n in ifaces and ifaces[n].desc else n),
+                  "links": [{"iface": n, "label": n}]} for n in GROUPS["getting"]]
+        return {"router": HOST, "groups": [{"name": "Getting", "providers": provs}] if provs else [],
+                "elsewhere": []}, None
+    except (OSError, ValueError) as e:
+        return {"router": HOST, "groups": [], "elsewhere": []}, f"Cannot read providers.json: {e}"
+
+
+def _provider_ifaces(cfg):
+    return [lk["iface"] for g in cfg["groups"] for p in g["providers"] for lk in p["links"]]
+
+
+def _range(hours, start, end):
+    """(since, until) rounded to whole 5-minute buckets; only completed buckets."""
+    now_b = int(time.time() // BUCKET) * BUCKET
+    if start is not None and end is not None:
+        since = int(start // BUCKET) * BUCKET
+        until = min(-(-int(end) // BUCKET) * BUCKET, now_b)
+    else:
+        since, until = now_b - max(1, (hours or 24) * 3600 // BUCKET) * BUCKET, now_b
+    return max(since, until - AGG_RETENTION_DAYS * 86400), until
+
+
+def _rates(names, since, until):
+    """{iface: {bucket: (in_bps, out_bps, in_bytes, out_bytes)}} from the stored 5-minute data."""
+    out = {n: {} for n in names}
+    if not names or until <= since:
+        return out
+    conn = sqlite3.connect(DB_PATH, timeout=5)
+    try:
+        rows = conn.execute(
+            f"SELECT iface, bucket, in_bytes, out_bytes, covered FROM agg5m "
+            f"WHERE iface IN ({','.join('?' * len(names))}) AND bucket>=? AND bucket<?",
+            (*names, since, until)).fetchall()
+    finally:
+        conn.close()
+    for n, b, bi, bo, cov in rows:
+        if cov > 0:
+            out[n][b] = (bi * 8 / cov, bo * 8 / cov, bi, bo)
+    return out
+
+
+def _combined(names, rates, now):
+    """Statistics of several interfaces added up per 5-minute step (so Maximum and 95th % are of the
+    combined traffic, not a sum of separate peaks). An interface without data in a step counts 0 there."""
+    buckets = sorted({b for n in names for b in rates.get(n, {})})
+    res = {"from": buckets[0] * 1000 if buckets else None,
+           "to": (buckets[-1] + BUCKET) * 1000 if buckets else None, "steps": len(buckets)}
+    live = [ifaces[n].avg_rate(now) if n in ifaces else None for n in names]
+    known = [r for r in live if r is not None]
+    for k, i in (("in", 0), ("out", 1)):
+        series = [sum(rates[n][b][i] for n in names if b in rates.get(n, {})) for b in buckets]
+        srt = sorted(series)
+        res[k] = {
+            "current": sum(r[i] for r in known) if known else None,
+            "average": sum(series) / len(series) if series else None,
+            "peak": srt[-1] if srt else None,
+            "p95": srt[max(0, math.ceil(0.95 * len(srt)) - 1)] if srt else None,
+            "volume": sum(rates[n][b][2 + i] for n in names for b in rates.get(n, {})),
+        }
+    return res
+
+
+def _link_info(n):
+    st = ifaces.get(n)
+    return {"desc": st.desc if st else None, "speed_mbps": st.speed if st else None, "found": st is not None}
+
+
+@app.get("/api/providers")
+def get_providers():
+    """The provider list with each link's interface description (from the router) and whether it was found."""
+    cfg, err = _load_providers()
+    groups = [{"name": g["name"], "providers": [
+        {"name": p["name"], "links": [{**lk, **_link_info(lk["iface"])} for lk in p["links"]]}
+        for p in g["providers"]]} for g in cfg["groups"]]
+    return {"router": cfg.get("router", HOST), "groups": groups, "elsewhere": cfg["elsewhere"], "error": err}
+
+
+@app.get("/api/provider-totals")
+def get_provider_totals(
+    hours: int | None = Query(None, ge=1),
+    start: int | None = Query(None, description="epoch seconds"),
+    end: int | None = Query(None, description="epoch seconds"),
+):
+    """Totals per link, provider, group and all providers, from the stored 5-minute data."""
+    cfg, err = _load_providers()
+    if err:
+        return JSONResponse({"error": err}, status_code=500)
+    since, until = _range(hours, start, end)
+    names = _provider_ifaces(cfg)
+    rates, now = _rates(names, since, until), time.time()
+
+    def node(name, kind, members, children=(), **extra):
+        return {"name": name, "kind": kind, "ifaces": members, "stats": _combined(members, rates, now),
+                "children": list(children), **extra}
+
+    groups = []
+    for g in cfg["groups"]:
+        provs = []
+        for p in g["providers"]:
+            links = [node(f"{lk['label']}", "link", [lk["iface"]], iface=lk["iface"], **_link_info(lk["iface"]))
+                     for lk in p["links"]]
+            provs.append(node(p["name"], "provider", [lk["iface"] for lk in p["links"]], links))
+        groups.append(node(g["name"], "group", [n for p in provs for n in p["ifaces"]], provs))
+    return {"start": since, "end": until, "router": cfg.get("router", HOST),
+            "groups": groups, "total": node("All providers", "total", names), "elsewhere": cfg["elsewhere"]}
+
+
+@app.get("/api/provider-totals/selection")
+def get_provider_selection(
+    iface: list[str] = Query(..., max_length=200),
+    hours: int | None = Query(None, ge=1),
+    start: int | None = Query(None, description="epoch seconds"),
+    end: int | None = Query(None, description="epoch seconds"),
+):
+    """The combined total of several selected rows (their interfaces added up per 5-minute step)."""
+    cfg, err = _load_providers()
+    if err:
+        return JSONResponse({"error": err}, status_code=500)
+    allowed = set(_provider_ifaces(cfg))
+    names = sorted(set(iface))
+    bad = [n for n in names if n not in allowed]
+    if bad:
+        return JSONResponse({"error": f"Not in the provider list: {', '.join(bad)}"}, status_code=400)
+    since, until = _range(hours, start, end)
+    return {"start": since, "end": until, "stats": _combined(names, _rates(names, since, until), time.time())}
+
+
 GRAPH_KEYS = ("image_width", "image_height", "graph_left", "graph_top",
               "graph_width", "graph_height", "graph_start", "graph_end")
 
@@ -745,6 +885,8 @@ async def get_graph(
     end: int,
     width: int = Query(600, ge=200, le=2400),
     height: int = Query(150, ge=80, le=800),
+    title: str | None = Query(None, max_length=80),
+    side: str | None = Query(None, pattern="^(provider|customer)$"),
 ):
     """Cacti-style traffic graph (PNG drawn by RRDtool) + graph geometry (for zoom selection)."""
     if not RRD_BIN:
@@ -755,6 +897,11 @@ async def get_graph(
     if end <= start:
         return JSONResponse({"error": "bad_range"}, status_code=400)
     f = fname
+    # In / Out as seen on the router: on a provider link In = download, on a customer link In = the customer's upload
+    words = {"provider": ("Download", "Upload"), "customer": ("Upload", "Download")}.get(side)
+    in_word, out_word = (f" ({words[0]})", f" ({words[1]})") if words else ("", "")
+    width_lbl = max(len("Inbound" + in_word), len("Outbound" + out_word))
+    in_lbl, out_lbl = ("Inbound" + in_word).ljust(width_lbl), ("Outbound" + out_word).ljust(width_lbl)
     fd, tmp = tempfile.mkstemp(suffix=".png")
     os.close(fd)
     mono = "DejaVu Sans Mono"
@@ -762,7 +909,7 @@ async def get_graph(
         RRD_BIN, "graphv", tmp,
         "--imgformat", "PNG", "--start", str(start), "--end", str(end),
         "--width", str(width), "--height", str(height),
-        "--title", f"{HOST} - Traffic - {iface}",
+        "--title", f"{HOST} - {title} ({iface})" if title else f"{HOST} - Traffic - {iface}",
         "--vertical-label", "bits per second",
         "--lower-limit", "0", "--base", "1000", "--alt-autoscale-max", "--slope-mode",
         "--border", "1", "--watermark", "SNMP Traffic Monitor",
@@ -775,18 +922,14 @@ async def get_graph(
         "--font", f"WATERMARK:6:{mono}",
         f"DEF:inavg={f}:in_bps:AVERAGE", f"DEF:outavg={f}:out_bps:AVERAGE",
         f"DEF:inmax={f}:in_bps:MAX", f"DEF:outmax={f}:out_bps:MAX",
-        "CDEF:inbytes=inavg,8,/", "CDEF:outbytes=outavg,8,/",
-        "VDEF:totin=inbytes,TOTAL", "VDEF:totout=outbytes,TOTAL",
-        "AREA:inavg#00CF00FF:Inbound ",
+        f"AREA:inavg#00CF00FF:{in_lbl}",
         "GPRINT:inavg:LAST: Current\\:%8.2lf %s",
         "GPRINT:inavg:AVERAGE: Average\\:%8.2lf %s",
         "GPRINT:inmax:MAX: Maximum\\:%8.2lf %s\\n",
-        "LINE1:outavg#002A97FF:Outbound",
+        f"LINE1:outavg#002A97FF:{out_lbl}",
         "GPRINT:outavg:LAST: Current\\:%8.2lf %s",
         "GPRINT:outavg:AVERAGE: Average\\:%8.2lf %s",
         "GPRINT:outmax:MAX: Maximum\\:%8.2lf %s\\n",
-        "COMMENT:Total In\\: ", "GPRINT:totin:%8.2lf %sB",
-        "COMMENT:   Total Out\\: ", "GPRINT:totout:%8.2lf %sB\\n",
     ]
     try:
         rc, out, err = await run(args, cwd=RRD_DIR, timeout=20)

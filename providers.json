@@ -1,0 +1,29 @@
+{
+ "_help": "Provider names for the SNMP interfaces of this router (RCL-RT-01, MX204). Same names and groups as the Rego (Cacti) app. Each link is one router interface; 'label' says which link of the provider it is. Totals add the links up per 5-minute step. 'elsewhere' lists Rego providers that connect on other routers (not visible over SNMP from this one).",
+ "router": "RCL-RT-01 (MX204)",
+ "groups": [
+  {
+   "name": "IPT",
+   "providers": [
+    {"name": "SCL", "links": [{"iface": "ae3.751", "label": "Primary"}, {"iface": "ae3.754", "label": "Secondary"}]},
+    {"name": "Bharti", "links": [{"iface": "ae3.1741", "label": "Primary"}]}
+   ]
+  },
+  {
+   "name": "PNI",
+   "providers": [
+    {"name": "FGL", "links": [{"iface": "ae11.665", "label": "Primary"}, {"iface": "ae11.379", "label": "Secondary"}]}
+   ]
+  }
+ ],
+ "elsewhere": [
+  {"name": "BSCCL", "group": "IPT", "where": "DIS-01, DIS-02, DC-PTX-1000-RT"},
+  {"name": "Singapore", "group": "IPT", "where": "DIS-01, DC-PTX-1000-RT"},
+  {"name": "Earth", "group": "CDN", "where": "DIS-01, DC-PTX-1000-RT"},
+  {"name": "Radiant", "group": "CDN", "where": "DIS-01, DC-PTX-1000-RT"},
+  {"name": "Inspire Broadband (Microsoft CDN)", "group": "CDN", "where": "DIS-01, DC-PTX-1000-RT"},
+  {"name": "STL", "group": "Google Cache", "where": "DIS-01, DC-PTX-1000-RT"},
+  {"name": "Baishan", "group": "Own Cache", "where": "DC-PTX-1000-RT"},
+  {"name": "Facebook Cache service", "group": "Own Cache", "where": "FNA routers"}
+ ]
+}

@@ -29,7 +29,7 @@ Python (FastAPI) + React (Vite) + RRDtool (the storage format used by Cacti)
 - Left: live graph (WebSocket, updates every second)
 - Right: Cacti-style traffic graph (drawn by RRDtool)
   - Green area = Inbound, blue line = Outbound
-  - Legend with Current / Average / Maximum and Total In / Out
+  - Legend with Current / Average / Maximum
   - Every 5 minutes the new data enters from the right and the graph moves left
   - Drag on the graph to select a range = zoom to it (like Cacti)
   - Scroll = zoom in/out, the arrows move back/forward in time, "Back to latest" returns to live

@@ -2,7 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Area, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
-import { IN_COLOR, OUT_COLOR, Legend, fmtBps, fmtBytes, fmtClock, fmtDateTime } from "./common.jsx";
+import {
+  IN_C, IN_COLOR, IN_P, OUT_C, OUT_COLOR, OUT_P, Legend, displayName, fmtBps, fmtClock, fmtDateTime, toInput,
+} from "./common.jsx";
 
 const CACHE_COLOR = "#7c3aed";
 const RANGES = [
@@ -11,7 +13,7 @@ const RANGES = [
   { label: "7 d", hours: 168 },
   { label: "30 d", hours: 720 },
 ];
-const ACTIVE_BPS = 1e6; // "not counted" interfaces above this are highlighted
+const ACTIVE_BPS = 1e6; // interfaces below this are listed as idle
 
 const val = (ifaces, n, key) => ifaces[n]?.[key] || 0;
 const total = (ifaces, names, key) => names.reduce((s, n) => s + val(ifaces, n, key), 0);
@@ -26,8 +28,8 @@ function Card({ color, label, value, sub }) {
   );
 }
 
-// one list (getting / providing / cache): the counted direction is bold, with its share of the group total
-function GroupTable({ title, hint, names, ifaces, dir, color, onOpen }) {
+// one list (getting / providing / cache): the counted direction is bold
+function GroupTable({ title, hint, names, ifaces, dir, onOpen, labels }) {
   const [showIdle, setShowIdle] = useState(false);
   const key = dir === "in" ? "in_avg_bps" : "out_avg_bps";
   const other = dir === "in" ? "out_avg_bps" : "in_avg_bps";
@@ -48,31 +50,25 @@ function GroupTable({ title, hint, names, ifaces, dir, color, onOpen }) {
         <table className="tbl">
           <thead>
             <tr>
-              <th>Interface</th><th>Description</th>
-              <th className="num">{dir === "in" ? "In (counted)" : "Out (counted)"}</th>
-              <th className="num">{dir === "in" ? "Out" : "In"}</th>
-              <th className="share-col">Share</th>
+              <th>Name</th><th>Interface</th>
+              <th className="num" title="Counted in the total">{dir === "in" ? `${IN_P} · counted` : `${OUT_C} · counted`}</th>
+              <th className="num">{dir === "in" ? OUT_P : IN_C}</th>
             </tr>
           </thead>
           <tbody>
             {rows.map((n) => {
               const found = !!ifaces[n];
               const v = val(ifaces, n, key);
-              const pct = sum > 0 ? (v / sum) * 100 : 0;
               return (
                 <tr key={n} className={v < ACTIVE_BPS ? "idle" : ""}>
                   <td>
                     {found
-                      ? <button className="link" onClick={() => onOpen(n)}>{n}</button>
-                      : <span className="bad" title="Not found on the device">{n} ?</span>}
+                      ? <button className="link" onClick={() => onOpen(n)}>{displayName(n, labels, ifaces)}</button>
+                      : <span className="bad" title="Not found on the device">{displayName(n, labels, ifaces)} ?</span>}
                   </td>
-                  <td className="desc">{ifaces[n]?.desc || ""}</td>
+                  <td className="desc"><code>{n}</code>{labels[n] && ifaces[n]?.desc ? <span className="muted"> {ifaces[n].desc}</span> : ""}</td>
                   <td className="num strong">{fmtBps(v)}</td>
                   <td className="num">{fmtBps(val(ifaces, n, other))}</td>
-                  <td className="share-col">
-                    <div className="share"><i style={{ width: `${pct}%`, background: color }} /></div>
-                    <span>{pct >= 0.5 ? `${pct.toFixed(0)}%` : ""}</span>
-                  </td>
                 </tr>
               );
             })}
@@ -80,7 +76,7 @@ function GroupTable({ title, hint, names, ifaces, dir, color, onOpen }) {
           <tfoot>
             {idle > 0 && (
               <tr className="more">
-                <td colSpan={5}>
+                <td colSpan={4}>
                   <button className="link" onClick={() => setShowIdle(!showIdle)}>
                     {showIdle ? "Hide idle interfaces" : `Show ${idle} idle interface${idle > 1 ? "s" : ""} (under 1 Mbps)`}
                   </button>
@@ -91,7 +87,6 @@ function GroupTable({ title, hint, names, ifaces, dir, color, onOpen }) {
               <td colSpan={2}>Total</td>
               <td className="num strong">{fmtBps(sum)}</td>
               <td className="num">{fmtBps(total(ifaces, names, other))}</td>
-              <td />
             </tr>
           </tfoot>
         </table>
@@ -100,19 +95,40 @@ function GroupTable({ title, hint, names, ifaces, dir, color, onOpen }) {
   );
 }
 
-function History() {
+function History({ groups }) {
+  const hasP = groups.providing.length > 0, hasC = groups.cache.length > 0;
   const [hours, setHours] = useState(24);
+  const [custom, setCustom] = useState(null);  // {start, end} in ms, or null = preset
+  const [draft, setDraft] = useState(() => ({ from: toInput(Date.now() - 86400000), to: toInput(Date.now()) }));
+  const [draftErr, setDraftErr] = useState("");
   const [data, setData] = useState(null);
 
   useEffect(() => {
     let alive = true;
-    const load = () => fetch(`/api/summary?hours=${hours}`).then((r) => r.json())
+    const q = custom
+      ? `start=${Math.floor(custom.start / 1000)}&end=${Math.floor(custom.end / 1000)}`
+      : `hours=${hours}`;
+    const load = () => fetch(`/api/summary?${q}`).then((r) => r.json())
       .then((d) => alive && setData(d)).catch(() => {});
     setData(null);
     load();
-    const id = setInterval(load, 60000);
+    const id = custom ? null : setInterval(load, 60000);  // a fixed range does not change
     return () => { alive = false; clearInterval(id); };
-  }, [hours]);
+  }, [hours, custom]);
+
+  const pickPreset = (h) => {
+    setHours(h);
+    setCustom(null);
+    setDraft({ from: toInput(Date.now() - h * 3600000), to: toInput(Date.now()) });
+    setDraftErr("");
+  };
+  const applyDraft = () => {
+    const f = new Date(draft.from).getTime();
+    const t = new Date(draft.to).getTime();
+    if (isNaN(f) || isNaN(t) || t <= f) { setDraftErr("Invalid range (From must be before To)"); return; }
+    setDraftErr("");
+    setCustom({ start: f, end: t });
+  };
 
   const pts = data?.points || [];
   const stats = useMemo(() => {
@@ -121,22 +137,34 @@ function History() {
     const max = (k) => Math.max(...pts.map((p) => p[k]));
     return { gAvg: avg("getting_in"), gMax: max("getting_in"), pAvg: avg("providing_out"), pMax: max("providing_out") };
   }, [pts]);
-  const long = hours > 24;
+  const long = (custom ? (custom.end - custom.start) / 3600000 : hours) > 24;
 
   return (
     <section className="panel">
       <div className="panel-head">
         <div>
           <h2>History</h2>
-          <p className="muted">Getting (in from providers) vs Providing (out to downstream), from the stored 5-minute data</p>
+          <p className="muted">{hasP ? "Getting (Download from providers) vs Providing (customers' Download)" : "Getting (Download from providers)"}, from the stored 5-minute data</p>
         </div>
         <div className="seg">
           {RANGES.map((r) => (
-            <button key={r.hours} className={r.hours === hours ? "on" : ""} onClick={() => setHours(r.hours)}>{r.label}</button>
+            <button key={r.hours} className={!custom && r.hours === hours ? "on" : ""} onClick={() => pickPreset(r.hours)}>{r.label}</button>
           ))}
         </div>
       </div>
-      <Legend items={[[IN_COLOR, "Getting"], [OUT_COLOR, "Providing"], [CACHE_COLOR, "Cache", true]]} />
+      <div className="range-row">
+        <label>From
+          <input className="field" type="datetime-local" value={draft.from} onChange={(e) => setDraft((d) => ({ ...d, from: e.target.value }))} />
+        </label>
+        <label>To
+          <input className="field" type="datetime-local" value={draft.to} onChange={(e) => setDraft((d) => ({ ...d, to: e.target.value }))} />
+        </label>
+        <button className="chip on" onClick={applyDraft}>Show</button>
+        {custom && <button className="chip" onClick={() => pickPreset(hours)}>Back to live</button>}
+        {custom && <span>{fmtDateTime(custom.start)} → {fmtDateTime(custom.end)}</span>}
+        {draftErr && <span className="bad">{draftErr}</span>}
+      </div>
+      <Legend items={[[IN_COLOR, "Getting (Download)"], ...(hasP ? [[OUT_COLOR, "Providing (customers' Download)"]] : []), ...(hasC ? [[CACHE_COLOR, "Cache", true]] : [])]} />
       <div className="chart">
         {pts.length > 1 ? (
           <ResponsiveContainer width="100%" height="100%">
@@ -146,12 +174,12 @@ function History() {
                 tickFormatter={(t) => (long ? fmtDateTime(t) : fmtClock(t))} stroke="#64748b" fontSize={12} minTickGap={50} />
               <YAxis tickFormatter={fmtBps} stroke="#64748b" fontSize={12} width={96} />
               <Tooltip labelFormatter={(t) => fmtDateTime(t)} formatter={(v, n) => [fmtBps(v), n]} />
-              <Area type="monotone" dataKey="getting_in" name="Getting" stroke={IN_COLOR} strokeWidth={2}
+              <Area type="monotone" dataKey="getting_in" name="Getting (Download)" stroke={IN_COLOR} strokeWidth={2}
                 fill={IN_COLOR} fillOpacity={0.12} isAnimationActive={false} dot={false} />
-              <Area type="monotone" dataKey="providing_out" name="Providing" stroke={OUT_COLOR} strokeWidth={2}
-                fill={OUT_COLOR} fillOpacity={0.08} isAnimationActive={false} dot={false} />
-              <Line type="monotone" dataKey="cache_in" name="Cache" stroke={CACHE_COLOR} strokeWidth={1.5}
-                strokeDasharray="5 4" isAnimationActive={false} dot={false} />
+              {hasP && <Area type="monotone" dataKey="providing_out" name="Providing (customers' Download)" stroke={OUT_COLOR} strokeWidth={2}
+                fill={OUT_COLOR} fillOpacity={0.08} isAnimationActive={false} dot={false} />}
+              {hasC && <Line type="monotone" dataKey="cache_in" name="Cache" stroke={CACHE_COLOR} strokeWidth={1.5}
+                strokeDasharray="5 4" isAnimationActive={false} dot={false} />}
             </ComposedChart>
           </ResponsiveContainer>
         ) : (
@@ -160,68 +188,23 @@ function History() {
       </div>
       {stats && (
         <div className="totals">
-          <span>Getting: avg <b>{fmtBps(stats.gAvg)}</b> · peak <b>{fmtBps(stats.gMax)}</b> · data <b>{fmtBytes(data.total_bytes.getting.in)}</b></span>
-          <span>Providing: avg <b>{fmtBps(stats.pAvg)}</b> · peak <b>{fmtBps(stats.pMax)}</b> · data <b>{fmtBytes(data.total_bytes.providing.out)}</b></span>
+          <span>Getting: avg <b>{fmtBps(stats.gAvg)}</b> · peak <b>{fmtBps(stats.gMax)}</b></span>
+          {hasP && <span>Providing: avg <b>{fmtBps(stats.pAvg)}</b> · peak <b>{fmtBps(stats.pMax)}</b></span>}
         </div>
       )}
     </section>
   );
 }
 
-// sub-interfaces on the same parents that are in no list, plus the excluded ones
-function NotCounted({ groups, ifaces, onOpen }) {
-  const [all, setAll] = useState(false);
-  const excluded = new Set(groups.excluded);
-  const rows = [...groups.excluded, ...groups.others]
-    .map((n) => ({ n, v: val(ifaces, n, "in_avg_bps") + val(ifaces, n, "out_avg_bps") }))
-    .sort((a, b) => b.v - a.v);
-  const active = rows.filter((r) => r.v >= ACTIVE_BPS && !excluded.has(r.n));
-  const shown = all ? rows : rows.filter((r) => r.v >= ACTIVE_BPS);
-  return (
-    <section className="panel">
-      <div className="panel-head">
-        <div>
-          <h2>Not counted</h2>
-          <p className="muted">
-            Other sub-interfaces on the same links. Excluded = internal links. Anything else with traffic here
-            should be added to a list in config.env.
-          </p>
-        </div>
-        <button className="chip" onClick={() => setAll(!all)}>{all ? "Only with traffic" : `Show all (${rows.length})`}</button>
-      </div>
-      {active.length > 0 && (
-        <div className="warn">{active.length} interface(s) carry traffic but are in no list: {active.map((r) => r.n).join(", ")}</div>
-      )}
-      <div className="tbl-wrap">
-        <table className="tbl">
-          <thead><tr><th>Interface</th><th>Description</th><th className="num">In</th><th className="num">Out</th><th /></tr></thead>
-          <tbody>
-            {shown.map(({ n }) => (
-              <tr key={n} className={excluded.has(n) ? "idle" : ""}>
-                <td><button className="link" onClick={() => onOpen(n)}>{n}</button></td>
-                <td className="desc">{ifaces[n]?.desc || ""}</td>
-                <td className="num">{fmtBps(val(ifaces, n, "in_avg_bps"))}</td>
-                <td className="num">{fmtBps(val(ifaces, n, "out_avg_bps"))}</td>
-                <td>{excluded.has(n) && <span className="badge">excluded</span>}</td>
-              </tr>
-            ))}
-            {!shown.length && <tr><td colSpan={5} className="muted">Nothing with traffic</td></tr>}
-          </tbody>
-        </table>
-      </div>
-    </section>
-  );
-}
-
-export default function Summary({ ifaces, groups, onOpen }) {
+export default function Summary({ ifaces, groups, names: labels = {}, onOpen }) {
   if (!groups) return <div className="panel"><p className="muted">Loading...</p></div>;
   const configured = groups.getting.length || groups.providing.length;
   if (!configured) {
     return (
       <section className="panel">
-        <h2>Getting &amp; Providing is not configured</h2>
+        <h2>Getting is not configured</h2>
         <p className="muted">
-          Set <code>GETTING_IFACES</code> and <code>PROVIDING_IFACES</code> (and optionally <code>CACHE_IFACES</code>,{" "}
+          Set <code>GETTING_IFACES</code> (and optionally <code>PROVIDING_IFACES</code>, <code>CACHE_IFACES</code>,{" "}
           <code>EXCLUDED_IFACES</code>) in config.env, then restart the app. See config.env.example.
         </p>
       </section>
@@ -235,32 +218,35 @@ export default function Summary({ ifaces, groups, onOpen }) {
       <p className="muted">Live figures are 60-second averages per interface, refreshed every 10 seconds.</p>
 
       <section className="cards">
-        <Card color={IN_COLOR} label="Getting (in from providers)" value={total(ifaces, g.getting, "in_avg_bps")}
-          sub={`Upload to providers: ${fmtBps(total(ifaces, g.getting, "out_avg_bps"))}`} />
-        <Card color={OUT_COLOR} label="Providing (out to downstream)" value={total(ifaces, g.providing, "out_avg_bps")}
-          sub={`Received from downstream: ${fmtBps(total(ifaces, g.providing, "in_avg_bps"))}`} />
+        <Card color={IN_COLOR} label="Getting (Download from providers)" value={total(ifaces, g.getting, "in_avg_bps")}
+          sub={`Out (Upload) to providers: ${fmtBps(total(ifaces, g.getting, "out_avg_bps"))}`} />
+        {g.providing.length > 0 && (
+          <Card color={OUT_COLOR} label="Providing (customers' Download)" value={total(ifaces, g.providing, "out_avg_bps")}
+            sub={`In (Upload) from customers: ${fmtBps(total(ifaces, g.providing, "in_avg_bps"))}`} />
+        )}
         {g.cache.length > 0 && (
-          <Card color={CACHE_COLOR} label="Cache (in from GGC / CDN)" value={total(ifaces, g.cache, "in_avg_bps")}
+          <Card color={CACHE_COLOR} label="Cache (Download from GGC / CDN)" value={total(ifaces, g.cache, "in_avg_bps")}
             sub={`${g.cache.length} interfaces`} />
         )}
       </section>
 
-      <History />
+      <History groups={g} />
 
-      <div className="grid">
+      <div className={g.providing.length > 0 ? "grid" : "stack"}>
         <div className="stack">
-          <GroupTable title="Getting" hint="Provider links - inbound traffic is counted" names={g.getting}
-            ifaces={ifaces} dir="in" color={IN_COLOR} onOpen={onOpen} />
+          <GroupTable title="Getting" hint="Provider links - In (Download) is counted" names={g.getting}
+            ifaces={ifaces} dir="in" onOpen={onOpen} labels={labels} />
           {g.cache.length > 0 && (
-            <GroupTable title="Cache" hint="Cache / CDN links - inbound traffic, shown separately" names={g.cache}
-              ifaces={ifaces} dir="in" color={CACHE_COLOR} onOpen={onOpen} />
+            <GroupTable title="Cache" hint="Cache / CDN links - In (Download), shown separately" names={g.cache}
+              ifaces={ifaces} dir="in" onOpen={onOpen} labels={labels} />
           )}
         </div>
-        <GroupTable title="Providing" hint="Downstream / customer links - outbound traffic is counted" names={g.providing}
-          ifaces={ifaces} dir="out" color={OUT_COLOR} onOpen={onOpen} />
+        {g.providing.length > 0 && (
+          <GroupTable title="Providing" hint="Downstream / customer links - Out (Download to customers) is counted" names={g.providing}
+            ifaces={ifaces} dir="out" onOpen={onOpen} labels={labels} />
+        )}
       </div>
 
-      <NotCounted groups={g} ifaces={ifaces} onOpen={onOpen} />
     </>
   );
 }
