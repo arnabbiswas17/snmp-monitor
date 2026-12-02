@@ -75,14 +75,9 @@ export default function App() {
   const [wsOk, setWsOk] = useState(false);
   const [status, setStatus] = useState(null);
   const [netError, setNetError] = useState(null);
-  const [tick, setTick] = useState(Date.now());
   const selRef = useRef("");
 
   useEffect(() => { selRef.current = selected; }, [selected]);
-  useEffect(() => {
-    const id = setInterval(() => setTick(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, []);
   useEffect(() => {
     const onHash = () => setRoute(parseHash());
     window.addEventListener("hashchange", onHash);
@@ -330,7 +325,7 @@ export default function App() {
                 {liveVisible.length > 1 ? <LiveChart data={liveVisible} inName={inName} outName={outName} /> : <div className="empty">Waiting for live data…</div>}
               </div>
             </section>
-            <CactiPanel iface={selected} title={nice(selected)} side={side} tick={tick} />
+            <CactiPanel iface={selected} title={nice(selected)} side={side} />
           </div>
         )}
       </div>

@@ -31,8 +31,9 @@ Two pages:
   Current / Average / Maximum for the chosen period; rows can be selected and added up.
 - **Graphs**: only the provider links. Pick a link (grouped by provider):
   - Left: live graph (WebSocket, updates every second)
-  - Right: Cacti-style traffic graph (drawn by RRDtool), Current / Average / Maximum legend,
-    drag to zoom, scroll to zoom, arrows to move in time, From / To boxes
+  - Right: Cacti-style traffic graph (drawn by RRDtool), Current / Average / Maximum legend.
+    Same time ranges as the Cacti app (1 h, 6 h, 24 h, 7 d, 30 d, 1 y; default 24 h), From / To with
+    ◀ ▶ to move in time, auto-refresh every minute, drag on the graph to zoom in
 
 ## What is polled
 
