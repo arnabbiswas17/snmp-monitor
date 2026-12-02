@@ -25,15 +25,21 @@ Python (FastAPI) + React (Vite) + RRDtool (the storage format used by Cacti)
 
 ## What is on the page
 
-- Pick the interface from the dropdown at the top
-- Left: live graph (WebSocket, updates every second)
-- Right: Cacti-style traffic graph (drawn by RRDtool)
-  - Green area = Inbound, blue line = Outbound
-  - Legend with Current / Average / Maximum
-  - Every 5 minutes the new data enters from the right and the graph moves left
-  - Drag on the graph to select a range = zoom to it (like Cacti)
-  - Scroll = zoom in/out, the arrows move back/forward in time, "Back to latest" returns to live
-  - Time range dropdown (30 minutes to 1 year) and From / To date-time boxes
+Two pages:
+
+- **Providers**: numbers only. The provider links from `providers.json`, grouped (IPT, PNI) with
+  Current / Average / Maximum for the chosen period; rows can be selected and added up.
+- **Graphs**: only the provider links. Pick a link (grouped by provider):
+  - Left: live graph (WebSocket, updates every second)
+  - Right: Cacti-style traffic graph (drawn by RRDtool), Current / Average / Maximum legend,
+    drag to zoom, scroll to zoom, arrows to move in time, From / To boxes
+
+## What is polled
+
+Only the provider links in `providers.json` (plus any `GETTING_IFACES` / `PROVIDING_IFACES` / `CACHE_IFACES`),
+every `POLL_INTERVAL` seconds. The interface list is refreshed from the router once a minute.
+Set `POLL_ALL_IFACES=1` in config.env to poll every interface of the router again (much more load
+on the router and a much larger database).
 
 ## Where the data is stored
 

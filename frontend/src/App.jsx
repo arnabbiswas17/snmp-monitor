@@ -4,7 +4,6 @@ import {
 } from "recharts";
 import CactiPanel from "./CactiPanel.jsx";
 import Providers from "./Providers.jsx";
-import Summary from "./Summary.jsx";
 import {
   IN_COLOR, OUT_COLOR, Legend, Spinner, dirLabel, displayName, fmtBps, fmtClock, nameMap, sideOf,
 } from "./common.jsx";
@@ -17,21 +16,17 @@ const LIVE_WINDOWS = [
 ];
 const PAGES = [
   { key: "providers", label: "Providers" },
-  { key: "overview", label: "Getting" },
   { key: "graphs", label: "Graphs" },
 ];
 
-// natural order: ae2.17 before ae2.100, et-0/0/2 before et-0/0/10
-const byName = (a, b) => a.localeCompare(b, undefined, { numeric: true });
-
-// addresses: #/providers  #/overview  #/graphs/ae3.751,ae3.754  (old #summary / #interfaces still work)
+// addresses: #/providers  #/graphs/ae3.751,ae3.754  (old #summary / #overview / #interfaces still work)
 function parseHash() {
   const h = location.hash.replace(/^#\/?/, "");
   const cut = h.indexOf("/");
   const page = cut < 0 ? h : h.slice(0, cut);
   let rest = cut < 0 ? "" : h.slice(cut + 1);
   try { rest = decodeURIComponent(rest); } catch { /* keep it as typed */ }
-  const old = { summary: "overview", interfaces: "graphs" }[page];
+  const old = { summary: "providers", overview: "providers", interfaces: "graphs" }[page];
   const key = old || (PAGES.some((p) => p.key === page) ? page : "providers");
   // interface names never contain commas, but do contain slashes (et-0/0/1)
   const list = key === "graphs" && rest ? rest.split(",").map((s) => s.trim()).filter(Boolean) : [];
@@ -193,21 +188,26 @@ export default function App() {
 
   const names = useMemo(() => nameMap(prov), [prov]);
   const cur = ifaces[selected];
-  const all = useMemo(() => Object.keys(ifaces).sort(byName), [ifaces]);
-  const provIfaces = useMemo(() => Object.keys(names).filter((n) => ifaces[n]), [names, ifaces]);
-  const others = useMemo(() => all.filter((n) => !names[n]), [all, names]);
+  // the Graphs page shows only the provider links, grouped by provider
+  const provList = useMemo(() => (prov?.groups || []).flatMap((g) => g.providers.map((p) => ({
+    name: p.name, group: g.name, links: p.links.map((lk) => lk.iface),
+  }))), [prov]);
+  const provIfaces = useMemo(() => provList.flatMap((p) => p.links), [provList]);
   const error = netError || status?.error;
   const nice = (n) => displayName(n, names, ifaces);
   const side = sideOf(selected, names, groups);
   const inName = dirLabel("Incoming", "in", side), outName = dirLabel("Outgoing", "out", side);
-  const option = (n) => {
-    const d = nice(n);
-    const sp = ifaces[n]?.speed_mbps ? `  ·  ${ifaces[n].speed_mbps >= 1000 ? `${ifaces[n].speed_mbps / 1000} G` : `${ifaces[n].speed_mbps} M`}` : "";
-    return d === n ? `${n}${sp}` : `${d}  —  ${n}${sp}`;
-  };
+
+  useEffect(() => {
+    if (prov && selected && !provIfaces.includes(selected)) {
+      const keep = opened.list.filter((n) => provIfaces.includes(n));
+      setOpened({ list: keep, title: opened.title });
+      setSelected(keep[0] || "");
+    }
+  }, [prov, provIfaces, selected, opened]);
 
   function go(page, list) { location.hash = pageHash(page, list); }
-  // from the Providers / Getting lists: open those interfaces' graphs
+  // from the Providers table: open those interfaces' graphs
   function openIfaces(list, title = "") {
     const l = list.filter(Boolean);
     if (!l.length) return;
@@ -250,7 +250,7 @@ export default function App() {
       <nav className="tabs">
         {PAGES.map((p) => (
           <a key={p.key} href={pageHash(p.key, p.key === "graphs" ? opened.list : [])} className={route.page === p.key ? "on" : ""}>
-            {p.label}{p.key === "graphs" && <span className="tab-count">{all.length}</span>}
+            {p.label}{p.key === "graphs" && provIfaces.length > 0 && <span className="tab-count">{provIfaces.length}</span>}
           </a>
         ))}
       </nav>
@@ -261,10 +261,6 @@ export default function App() {
       <div className="view" hidden={route.page !== "providers"}>
         <Providers onOpen={openIfaces} />
       </div>
-      <div className="view" hidden={route.page !== "overview"}>
-        {route.page === "overview" && <Summary ifaces={ifaces} groups={groups} names={names} onOpen={(n) => openIfaces([n])} />}
-      </div>
-
       <div className="view" hidden={route.page !== "graphs"}>
         <section className="panel">
           <div className="panel-head">
@@ -274,23 +270,23 @@ export default function App() {
                 {selected
                   ? <>Interface <code>{selected}</code>{ifaces[selected]?.desc && ifaces[selected].desc !== nice(selected) ? ` · ${ifaces[selected].desc}` : ""}
                     {cur?.speed_mbps ? ` · ${cur.speed_mbps} Mbps` : ""}</>
-                  : "Pick an interface, or open a provider from the Providers page."}
+                  : "Pick a provider link below, or open a provider from the Providers page."}
               </p>
             </div>
-            <label className="picker">
-              <span>Interface</span>
-              <select className="field" value={selected} onChange={(e) => pick(e.target.value)}>
-                <option value="">{all.length ? "Select an interface" : "Waiting for data…"}</option>
-                {provIfaces.length > 0 && (
-                  <optgroup label="Providers">
-                    {provIfaces.map((n) => <option key={n} value={n}>{option(n)}</option>)}
-                  </optgroup>
-                )}
-                <optgroup label="All other interfaces">
-                  {others.map((n) => <option key={n} value={n}>{option(n)}</option>)}
-                </optgroup>
-              </select>
-            </label>
+          </div>
+          <div className="prov-pick">
+            {provList.map((p) => (
+              <div key={p.name} className="prov-pick-row">
+                <span className="prov-pick-name">{p.name} <span className="muted">· {p.group}</span></span>
+                {p.links.map((n) => (
+                  <button key={n} className={`chip ${n === selected ? "on" : ""}`} onClick={() => pick(n)}
+                    title={ifaces[n]?.speed_mbps ? `${n} · ${ifaces[n].speed_mbps / 1000} Gbps` : n}>
+                    {names[n]?.label || n} <span className="chip-sub">{n}</span>
+                  </button>
+                ))}
+              </div>
+            ))}
+            {prov && !provList.length && <p className="muted">No provider links in providers.json.</p>}
           </div>
           {opened.list.length > 1 && (
             <div className="toolbar">

@@ -39,6 +39,9 @@ COMMUNITY = os.getenv("SNMP_COMMUNITY", "public")
 EXTRA_ARGS = os.getenv("SNMP_EXTRA_ARGS", "")
 INTERVAL = float(os.getenv("POLL_INTERVAL", "1"))
 RAW_RETENTION_HOURS = int(os.getenv("RAW_RETENTION_HOURS", "48"))
+# Poll only the provider links (providers.json + the Getting/Providing/Cache lists). POLL_ALL_IFACES=1
+# polls every interface of the router instead (much more load on the router and a much larger database).
+POLL_ALL = os.getenv("POLL_ALL_IFACES", "0").strip().lower() in ("1", "yes", "true", "on")
 AGG_RETENTION_DAYS = int(os.getenv("AGG_RETENTION_DAYS", "800"))
 
 
@@ -384,6 +387,11 @@ async def discover():
         current = {n: (str(i + 1), spd, "") for i, (n, spd, _p, _q) in enumerate(DEMO_IFACES)}
     else:
         current = await _snmp_discover()
+        if not POLL_ALL:
+            wanted = _wanted_ifaces()
+            current = {n: v for n, v in current.items() if n in wanted}
+            if not current:
+                raise RuntimeError("None of the provider interfaces (providers.json) were found on the router")
     for name, (idx, speed, desc) in current.items():
         st = ifaces.get(name)
         if st is None:
@@ -593,6 +601,7 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"])
 @app.get("/api/status")
 def get_status():
     return {"host": HOST, "interval": INTERVAL, "rrdtool": bool(RRD_BIN), "demo": DEMO, "ws_clients": len(clients),
+            "poll_all": POLL_ALL, "polled": len(ifaces),
             "pending_rows": len(pending_raw), **status}
 
 
@@ -756,6 +765,12 @@ def _load_providers():
 
 def _provider_ifaces(cfg):
     return [lk["iface"] for g in cfg["groups"] for p in g["providers"] for lk in p["links"]]
+
+
+def _wanted_ifaces():
+    """The interfaces that are polled: the provider links and the Getting / Providing / Cache lists."""
+    cfg, _ = _load_providers()
+    return set(_provider_ifaces(cfg)) | {n for g in ("getting", "providing", "cache") for n in GROUPS[g]}
 
 
 def _range(hours, start, end):
