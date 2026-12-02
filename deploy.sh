@@ -1,9 +1,8 @@
 #!/bin/bash
-# Deploy this app to the server: build the frontend, upload the committed files, restart if the
+# Deploy this app to the server: build the frontend, upload the project files, restart if the
 # backend changed, check the app answers, and go back to the previous version if it does not.
 #
-#   ./deploy.sh            deploy (everything must be committed and pushed to GitHub)
-#   ./deploy.sh --force    deploy even with changes not in GitHub (not recommended)
+#   ./deploy.sh
 #
 # Server address and key come from deploy.env (not in git); see deploy.env.example.
 set -euo pipefail
@@ -31,20 +30,15 @@ URL="http://$HOST$([ "$PORT" = 80 ] || echo ":$PORT")"
 say() { printf '\n== %s\n' "$*"; }
 fail() { printf '\nFAILED: %s\n' "$*"; exit 1; }
 
-# 1. Everything must be in GitHub, so the server always runs code that is saved there
-if [ "${1:-}" != "--force" ]; then
-  if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-    git status --short --untracked-files=no
-    fail "you have changes not committed. Commit and push first, then deploy."
-  fi
-  UP=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null) || fail "this branch has no GitHub branch to compare with."
-  if [ "$(git rev-parse HEAD)" != "$(git rev-parse "$UP")" ]; then
-    fail "your commits are not pushed to GitHub ($UP). Run: git push, then deploy."
-  fi
-else
-  echo "WARNING: --force: deploying without checking that everything is in GitHub."
+# Uploads the files git knows about, as they are on disk now (committed or not). New files must be
+# added with "git add" first; files git ignores (secrets, data) are never uploaded.
+NEW=$(git ls-files --others --exclude-standard)
+if [ -n "$NEW" ]; then
+  echo "Not uploaded (new files not added to git; use 'git add <file>' if they should go):"
+  echo "$NEW" | sed 's/^/  /'
 fi
 VERSION="$(git log -1 --format='%h %s')"
+[ -z "$(git status --porcelain --untracked-files=no)" ] || VERSION="$VERSION + changes not committed"
 
 say "Building the frontend"
 (cd frontend && npm run build --silent) || fail "the frontend build failed (see above). Nothing was uploaded."
@@ -59,7 +53,7 @@ say "Saving the current server version (for going back)"
 
 say "Uploading"
 LIST=$(mktemp); trap 'rm -f "$LIST"' EXIT
-git ls-files | grep -vxF -f <(printf '%s\n' "${SKIP_UPLOAD[@]}") > "$LIST"
+git ls-files | grep -vxF -f <(printf '%s\n' "${SKIP_UPLOAD[@]}") | while IFS= read -r f; do [ -e "$f" ] && echo "$f"; done > "$LIST" || true
 CHANGED=$(rsync -a --files-from="$LIST" --out-format='%n' -e "$RSYNC_SSH" ./ "$SERVER:$REMOTE_DIR/")
 rsync -a --delete -e "$RSYNC_SSH" frontend/dist/ "$SERVER:$REMOTE_DIR/frontend/dist/"
 if [ -n "$CHANGED" ]; then echo "$CHANGED" | sed 's/^/  /'; else echo "  (no source files changed)"; fi
